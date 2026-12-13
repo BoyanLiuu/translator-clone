@@ -1,4 +1,5 @@
 import { QueryClientProvider } from "@tanstack/react-query";
+import { IDBFactory } from "fake-indexeddb";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -7,8 +8,11 @@ import { Translator } from "@/components/translator";
 import { Toaster } from "@/components/ui/sonner";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { MAX_CHARACTERS } from "@/lib/languages";
+import { resetConnectionForTests } from "@/lib/db";
+import { readHistory, recordHistory } from "@/lib/history";
 import { createQueryClient } from "@/lib/query-client";
 import { DEFAULT_PREFS, loadPrefs } from "@/lib/prefs";
+import { readSaved } from "@/lib/saved";
 
 /**
  * What the result pane is allowed to say.
@@ -90,6 +94,11 @@ const holdNextRequest = () => {
 
 beforeEach(() => {
   window.localStorage.clear();
+  // A fresh database per test. `fake-indexeddb`'s default instance is shared,
+  // so one test's history would otherwise be the next test's starting state and
+  // the order of this file would decide what passes.
+  globalThis.indexedDB = new IDBFactory();
+  resetConnectionForTests();
 });
 
 afterEach(() => {
@@ -422,6 +431,107 @@ describe("Translator", () => {
     // was holding falls to `<body>` and the next Tab starts from the top of
     // the page. Clearing is also almost always followed by typing again.
     expect(textarea).toHaveFocus();
+  });
+
+  it("records a commit, and nothing while the customer is still typing", async () => {
+    respondWith({ text: "hola" });
+    renderTranslator();
+
+    const user = userEvent.setup();
+    const textarea = screen.getByLabelText("Your text");
+    await user.type(textarea, "hello");
+    await screen.findByText("hola", {}, DEBOUNCE_WAIT);
+
+    // **The translation is on screen and history is still empty.** Translation
+    // runs on every pause, so recording what the pane shows would fill history
+    // with the prefixes of every sentence ever typed — "hel", "hell", "hello"
+    // — and bury the phrases the customer meant to keep.
+    await expect(readHistory()).resolves.toEqual([]);
+
+    await user.tab();
+
+    // Blur is the customer saying they are done with this text.
+    await waitFor(async () =>
+      expect(await readHistory()).toMatchObject([
+        { text: "hello", result: "hola" },
+      ]),
+    );
+  });
+
+  it("records a commit made before its translation arrived", async () => {
+    const pendingAnswer = holdNextRequest();
+    renderTranslator();
+
+    const user = userEvent.setup();
+    await user.type(screen.getByLabelText("Your text"), "hello");
+    await waitFor(() => expect(pendingAnswer()).toBeDefined(), DEBOUNCE_WAIT);
+
+    // Committing while the request is still in flight. Recording whatever was
+    // on screen at this instant would store the *previous* phrase's translation
+    // under this phrase's text; recording nothing would lose the entry.
+    await user.tab();
+    await expect(readHistory()).resolves.toEqual([]);
+
+    pendingAnswer()!("hola");
+
+    await waitFor(async () =>
+      expect(await readHistory()).toMatchObject([
+        { text: "hello", result: "hola" },
+      ]),
+    );
+  });
+
+  it("saves a translation with the star, and commits it to history too", async () => {
+    respondWith({ text: "hola" });
+    renderTranslator();
+
+    const user = userEvent.setup();
+    await user.type(screen.getByLabelText("Your text"), "hello");
+    await screen.findByText("hola", {}, DEBOUNCE_WAIT);
+
+    await user.click(screen.getByRole("button", { name: "Save translation" }));
+
+    await waitFor(async () =>
+      expect(await readSaved()).toMatchObject([{ text: "hello" }]),
+    );
+    // Starring is a commit: the customer has said this one matters, so it
+    // belongs in history whether or not they ever left the box.
+    await expect(readHistory()).resolves.toMatchObject([{ text: "hello" }]);
+
+    // And the star reflects it, so the same click unsaves rather than saving
+    // twice.
+    expect(
+      await screen.findByRole("button", { name: "Remove from saved" }),
+    ).toBeInTheDocument();
+  });
+
+  it("re-runs a kept translation and leaves focus in the box", async () => {
+    await recordHistory({
+      text: "good morning",
+      result: "[fr] good morning",
+      from: "en",
+      to: "fr",
+    });
+    respondWith({ text: "[fr] good morning" });
+    renderTranslator();
+
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: /History/ }));
+    await user.click(
+      await screen.findByRole("button", { name: /good morning/ }),
+    );
+
+    expect(screen.getByLabelText("Your text")).toHaveValue("good morning");
+    expect(
+      screen.getByRole("combobox", { name: "Translate to French" }),
+    ).toBeInTheDocument();
+    // Radix moves focus when the sheet unmounts, *after* any `focus()` the
+    // click handler made — and with no `SheetTrigger` to restore to, that
+    // overwrite lands on `<body>`, so the next Tab starts from the top of the
+    // page. Confirmed in a browser before it was fixed.
+    await waitFor(() =>
+      expect(screen.getByLabelText("Your text")).toHaveFocus(),
+    );
   });
 
   it("shows Google's attribution badge beside the result", () => {

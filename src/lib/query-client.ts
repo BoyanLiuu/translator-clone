@@ -11,6 +11,7 @@ import {
   RESPONSE_SCHEMA_VERSION,
   translateResponseSchema,
 } from "@/lib/translate/contract";
+import { TRANSLATE_QUERY_PREFIX } from "@/lib/use-translation";
 
 /**
  * The query client and the `localStorage` cache behind it.
@@ -141,4 +142,23 @@ export const persistOptions: Omit<PersistQueryClientOptions, "queryClient"> = {
    * expects different fields.
    */
   buster: `v${RESPONSE_SCHEMA_VERSION}`,
+
+  dehydrateOptions: {
+    /**
+     * **Only translations are persisted.** From M3 this client also holds the
+     * History and Saved lists, which are reads *of* IndexedDB — the durable
+     * copy. Persisting them would write the same rows into `localStorage`
+     * under a second, unversioned format, where they would compete for the
+     * same quota as the translation cache and be restored stale after another
+     * tab had changed them. The query key is the filter rather than a flag on
+     * each query, so a new kind of query is excluded by default rather than
+     * included by accident.
+     *
+     * The `status` check restores the library's own default, which this
+     * predicate replaces: a failed query has no data worth keeping.
+     */
+    shouldDehydrateQuery: (query) =>
+      query.state.status === "success" &&
+      query.queryKey[0] === TRANSLATE_QUERY_PREFIX,
+  },
 };

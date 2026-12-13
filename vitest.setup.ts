@@ -2,6 +2,17 @@
 // matchers (`toBeInTheDocument`, `toHaveAttribute`, and the rest).
 import "@testing-library/jest-dom/vitest";
 
+// jsdom implements no IndexedDB at all, and `idb` needs the whole family of
+// globals rather than just `indexedDB` — it reaches for `IDBRequest`,
+// `IDBTransaction` and `IDBKeyRange` by name. `fake-indexeddb/auto` installs
+// all of them, which is why this is the import rather than a hand-assigned
+// `globalThis.indexedDB`: that alone gets as far as opening a database and then
+// fails inside the library with `IDBRequest is not defined`.
+//
+// Tests that need isolation still replace the factory with a fresh
+// `new IDBFactory()`, because this one instance is shared across a whole file.
+import "fake-indexeddb/auto";
+
 import { cleanup } from "@testing-library/react";
 import { afterEach } from "vitest";
 

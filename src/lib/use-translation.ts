@@ -32,8 +32,15 @@ import { postTranslate } from "@/lib/translate/post-translate";
  * delays an early response past a later one and asserts the early text never
  * renders.
  */
+/**
+ * The first element of every translation query key, and the one thing that
+ * decides what gets persisted to `localStorage` (`query-client.ts`). Exported
+ * so that renaming the key cannot quietly switch the whole cache off.
+ */
+export const TRANSLATE_QUERY_PREFIX = "translate";
+
 export const translateQueryKey = (text: string, from: string, to: string) =>
-  ["translate", text, from, to] as const;
+  [TRANSLATE_QUERY_PREFIX, text, from, to] as const;
 
 export const useTranslation = ({
   text,

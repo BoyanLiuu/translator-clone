@@ -40,6 +40,16 @@ export type DebouncedValue = {
 export const useDebouncedValue = (
   value: string,
   delayMs: number,
+  /**
+   * Called when the value is flushed rather than debounced — on blur, or on
+   * Enter outside a composition. **A flush is the customer saying they are
+   * done with this text**, which is exactly the signal history needs: it
+   * records commits, never the results of pauses in the middle of a sentence.
+   * The hook already knows when a flush happens and under which conditions it
+   * must not, so reporting it here keeps that judgement in one place instead of
+   * duplicating the Enter and composition rules at the call site.
+   */
+  { onFlush }: { onFlush?: () => void } = {},
 ): DebouncedValue => {
   const [settled, setSettled] = useState(value);
   const [composing, setComposing] = useState(false);
@@ -70,6 +80,7 @@ export const useDebouncedValue = (
         // by refusing here.
         if (composing) return;
         setSettled(value);
+        onFlush?.();
       },
       onKeyDown: (event) => {
         if (event.key !== "Enter") return;
@@ -80,6 +91,7 @@ export const useDebouncedValue = (
         // our own flag covers the handler being called directly.
         if (composing || event.nativeEvent.isComposing) return;
         setSettled(value);
+        onFlush?.();
       },
       onCompositionStart: () => setComposing(true),
       onCompositionEnd: () => setComposing(false),

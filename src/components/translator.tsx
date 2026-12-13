@@ -1,11 +1,13 @@
 "use client";
 
-import { CopyIcon, XIcon } from "lucide-react";
+import { ClockIcon, CopyIcon, StarIcon, XIcon } from "lucide-react";
 import { useRef, useState } from "react";
 import { toast } from "sonner";
 
 import { Attribution, TRANSLATION_DISCLAIMER } from "@/components/attribution";
+import type { ListEntry } from "@/components/entry-list";
 import { LanguagePicker } from "@/components/language-picker";
+import { HistoryPanel, SavedPanel } from "@/components/side-panel";
 import { SwapButton } from "@/components/swap-button";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -24,6 +26,7 @@ import {
 import { TranslateRequestFailed } from "@/lib/translate/post-translate";
 import { useDebouncedValue } from "@/lib/use-debounced-value";
 import { useTranslation } from "@/lib/use-translation";
+import { useTranslationHistory } from "@/lib/use-translation-history";
 
 /**
  * The two panes and the language bar. Translation happens as you type: there is
@@ -63,8 +66,18 @@ export const Translator = () => {
   const [from, setFrom] = useState(stored.lastFrom);
   const [to, setTo] = useState(stored.lastTo);
   const [recent, setRecent] = useState(stored.recentLanguages);
+  const [panel, setPanel] = useState<"history" | "saved" | null>(null);
 
-  const debounced = useDebouncedValue(input, DEBOUNCE_MS);
+  const debounced = useDebouncedValue(input, DEBOUNCE_MS, {
+    // A flush is the customer saying they are done with this text, which is
+    // exactly what history records — never the result of a pause mid-sentence.
+    //
+    // `commit` is declared further down, after the query it depends on. The
+    // forward reference is safe because this closure only ever runs from a DOM
+    // event, long after the whole render has finished; the alternative is a ref
+    // written during render, which is worse.
+    onFlush: () => commit({ text: input.trim(), from, to }),
+  });
   const query = useTranslation({ text: debounced.value, from, to });
 
   const trimmed = input.trim();
@@ -92,6 +105,49 @@ export const Translator = () => {
 
   /** Only ever the answer to the question currently on screen. */
   const settled = hasText && !failure && !provisional ? query.data : undefined;
+
+  const { commit, isSaved, storageUnavailable, toggleSaved } =
+    useTranslationHistory({
+      current: { text: trimmed, from, to },
+      translation: settled
+        ? {
+            text: trimmed,
+            result: settled.text,
+            from,
+            to,
+            detectedFrom: settled.detectedFrom,
+          }
+        : undefined,
+    });
+
+  /**
+   * Set when the panel is closing because an entry was re-run, so that focus
+   * ends up in the box the customer is about to edit rather than wherever the
+   * sheet would have put it.
+   */
+  const closingToRerun = useRef(false);
+
+  /** Puts a kept translation back into the translator. */
+  const rerun = (entry: ListEntry) => {
+    applyLanguages({ from: entry.from, to: entry.to });
+    setInput(entry.text);
+    closingToRerun.current = true;
+    setPanel(null);
+  };
+
+  /**
+   * Radix restores focus when the sheet unmounts, which is after the close
+   * animation — so focusing the textarea inside `rerun` is overwritten, and
+   * because these panels have no `SheetTrigger` to restore to, focus lands on
+   * `<body>`. Closing any other way keeps Radix's own behaviour, which is what
+   * a customer pressing Escape expects.
+   */
+  const returnFocus = (event: Event) => {
+    if (!closingToRerun.current) return;
+    closingToRerun.current = false;
+    event.preventDefault();
+    textarea.current?.focus();
+  };
 
   /**
    * Writes the pair through to `localStorage` as it changes, and moves whatever
@@ -131,6 +187,9 @@ export const Translator = () => {
     // than being shown a success message for something that did not happen.
     try {
       await navigator.clipboard.writeText(settled.text);
+      // Copying is a commit: the customer has taken this translation somewhere
+      // else, which is as clear a signal that they are done with it as blur.
+      commit({ text: trimmed, from, to });
       toast.success("Translation copied");
     } catch {
       toast.error(
@@ -268,19 +327,63 @@ export const Translator = () => {
           <div className="flex items-center justify-between gap-2">
             {/* Required beside every result, by Google's terms (Attribution). */}
             <Attribution />
-            <Button
-              variant="ghost"
-              size="sm"
-              aria-label="Copy translation"
-              disabled={!settled?.text}
-              onClick={copy}
-            >
-              <CopyIcon aria-hidden />
-              Copy
-            </Button>
+            <div className="flex items-center">
+              <Button
+                variant="ghost"
+                size="icon"
+                aria-label={isSaved ? "Remove from saved" : "Save translation"}
+                aria-pressed={isSaved}
+                disabled={!settled?.text || storageUnavailable}
+                onClick={() => void toggleSaved()}
+              >
+                <StarIcon
+                  className={isSaved ? "fill-current" : undefined}
+                  aria-hidden
+                />
+              </Button>
+              <Button
+                variant="ghost"
+                size="sm"
+                aria-label="Copy translation"
+                disabled={!settled?.text}
+                onClick={copy}
+              >
+                <CopyIcon aria-hidden />
+                Copy
+              </Button>
+            </div>
           </div>
         </div>
       </div>
+
+      {/*
+        Round buttons below the panes, each opening a panel over the page —
+        Google Translate's own layout, and the reason there are no `/history`
+        and `/favorites` routes.
+      */}
+      <div className="flex items-center gap-2">
+        <Button variant="outline" size="sm" onClick={() => setPanel("history")}>
+          <ClockIcon aria-hidden />
+          History
+        </Button>
+        <Button variant="outline" size="sm" onClick={() => setPanel("saved")}>
+          <StarIcon aria-hidden />
+          Saved
+        </Button>
+      </div>
+
+      <HistoryPanel
+        open={panel === "history"}
+        onOpenChange={(open) => setPanel(open ? "history" : null)}
+        onRerun={rerun}
+        onCloseAutoFocus={returnFocus}
+      />
+      <SavedPanel
+        open={panel === "saved"}
+        onOpenChange={(open) => setPanel(open ? "saved" : null)}
+        onRerun={rerun}
+        onCloseAutoFocus={returnFocus}
+      />
 
       <p className="text-[11px] tracking-wide text-muted-foreground">
         {TRANSLATION_DISCLAIMER}

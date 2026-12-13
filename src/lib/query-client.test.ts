@@ -137,6 +137,25 @@ describe("the persisted query cache", () => {
     expect(window.localStorage.getItem(KEY)).toBeNull();
   });
 
+  it("persists translations and nothing else", () => {
+    const client = createQueryClient();
+    client.setQueryData(translateQueryKey("hello", "en", "es"), {
+      text: "hola",
+    });
+    // What M3 added to this client: reads *of* IndexedDB, which is the durable
+    // copy. Persisted, they would be written into `localStorage` under a
+    // second, unversioned format, competing for the same quota as the
+    // translation cache and restored stale after another tab changed them.
+    client.setQueryData(["history"], [{ text: "hello" }]);
+    client.setQueryData(["saved", "list"], [{ text: "hello" }]);
+
+    const keys = dehydrate(client, persistOptions.dehydrateOptions).queries.map(
+      (query) => query.queryKey[0],
+    );
+
+    expect(keys).toEqual(["translate"]);
+  });
+
   it("keeps gcTime no shorter than the persister's maxAge", () => {
     // Not a behaviour but an invariant, and one that fails silently: with a
     // shorter `gcTime`, entries are dropped from memory — and therefore from

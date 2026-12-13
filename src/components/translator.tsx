@@ -1,18 +1,22 @@
 "use client";
 
-import { useState } from "react";
+import { CopyIcon, XIcon } from "lucide-react";
+import { useRef, useState } from "react";
+import { toast } from "sonner";
 
+import { Attribution, TRANSLATION_DISCLAIMER } from "@/components/attribution";
 import { LanguagePicker } from "@/components/language-picker";
+import { SwapButton } from "@/components/swap-button";
 import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import {
   AUTO,
-  DEFAULT_SOURCE,
-  DEFAULT_TARGET,
   MAX_CHARACTERS,
-  isRtl,
   languageName,
+  textDirection,
 } from "@/lib/languages";
+import { loadPrefs, savePrefs, withRecentLanguage } from "@/lib/prefs";
 import {
   type FailureCode,
   failureMessage,
@@ -23,7 +27,7 @@ import { useTranslation } from "@/lib/use-translation";
 
 /**
  * The two panes and the language bar. Translation happens as you type: there is
- * no Translate button, and M0's one is gone.
+ * no Translate button.
  *
  * The component holds no results and no request state. `useDebouncedValue`
  * decides *when* to ask and `useTranslation` owns the answer, which leaves this
@@ -34,32 +38,44 @@ import { useTranslation } from "@/lib/use-translation";
 /** ARCHITECTURE N2: 400 ms plus the request, inside one second of the pause. */
 const DEBOUNCE_MS = 400;
 
+/**
+ * Which failure the pane reports, in precedence order. Being over the cap wins
+ * because no request was sent, so any error still in the query belongs to
+ * earlier, shorter text.
+ */
+const failureFor = (overCap: boolean, error: unknown): FailureCode | null => {
+  if (overCap) return "too-long";
+  if (!error) return null;
+  return error instanceof TranslateRequestFailed ? error.code : "service";
+};
+
 export const Translator = () => {
   const [input, setInput] = useState("");
-  // M2 replaces both defaults with the pair read from `localStorage` on this
-  // component's first render, which is the whole reason it is browser-only.
-  const [from, setFrom] = useState<string>(DEFAULT_SOURCE);
-  const [to, setTo] = useState<string>(DEFAULT_TARGET);
+  const textarea = useRef<HTMLTextAreaElement>(null);
+  /**
+   * Read once, during the first render, and never read again. This is the one
+   * requirement that makes the whole translator browser-only: `localStorage` is
+   * synchronous, so the pickers show the customer's own pair immediately rather
+   * than rendering the defaults and correcting themselves after hydration
+   * (ARCHITECTURE §5).
+   */
+  const [stored] = useState(loadPrefs);
+  const [from, setFrom] = useState(stored.lastFrom);
+  const [to, setTo] = useState(stored.lastTo);
+  const [recent, setRecent] = useState(stored.recentLanguages);
 
   const debounced = useDebouncedValue(input, DEBOUNCE_MS);
   const query = useTranslation({ text: debounced.value, from, to });
 
-  const hasText = input.trim().length > 0;
+  const trimmed = input.trim();
+  const hasText = trimmed.length > 0;
   /**
    * Over the cap, nothing is asked for at all (`useTranslation` refuses), so
    * the pane has to say why itself — otherwise it sits on the last translation
    * marked "Translating…" and never resolves. M4 adds the character counter
    * that makes this visible before the customer reaches it.
    */
-  const overCap = input.trim().length > MAX_CHARACTERS;
-
-  const failure: FailureCode | null = overCap
-    ? "too-long"
-    : query.error
-      ? query.error instanceof TranslateRequestFailed
-        ? query.error.code
-        : "service"
-      : null;
+  const failure = failureFor(trimmed.length > MAX_CHARACTERS, query.error);
 
   /**
    * The answer on screen is not the answer to what is on screen. Either the
@@ -72,18 +88,83 @@ export const Translator = () => {
     !failure &&
     (query.isPlaceholderData ||
       query.isFetching ||
-      debounced.value.trim() !== input.trim());
+      debounced.value.trim() !== trimmed);
+
+  /** Only ever the answer to the question currently on screen. */
+  const settled = hasText && !failure && !provisional ? query.data : undefined;
+
+  /**
+   * Writes the pair through to `localStorage` as it changes, and moves whatever
+   * actually changed to the front of the recent list. Only the changed code
+   * moves: re-ranking a language the customer did not just pick would push the
+   * one they did pick down the list.
+   */
+  const applyLanguages = (next: { from: string; to: string }) => {
+    let nextRecent = recent;
+    if (next.from !== from)
+      nextRecent = withRecentLanguage(nextRecent, next.from);
+    if (next.to !== to) nextRecent = withRecentLanguage(nextRecent, next.to);
+
+    setFrom(next.from);
+    setTo(next.to);
+    setRecent(nextRecent);
+    savePrefs({
+      lastFrom: next.from,
+      lastTo: next.to,
+      recentLanguages: nextRecent,
+    });
+  };
+
+  /**
+   * Copies **what the pane is showing**, which is `settled` and not
+   * `query.data`. `keepPreviousData` means the old answer is still in
+   * `query.data` after the input is cleared or a request fails, so copying from
+   * there puts text on the clipboard that is nowhere on screen — and says
+   * "Translation copied" while doing it. The customer finds out when they paste
+   * it somewhere else.
+   */
+  const copy = async () => {
+    if (!settled?.text) return;
+
+    // `navigator.clipboard` is absent outside a secure context, and its write
+    // can be refused even inside one. Either way the customer is told, rather
+    // than being shown a success message for something that did not happen.
+    try {
+      await navigator.clipboard.writeText(settled.text);
+      toast.success("Translation copied");
+    } catch {
+      toast.error(
+        "Could not copy — your browser refused access to the clipboard",
+      );
+    }
+  };
 
   return (
     <div className="flex flex-col gap-4">
-      <div className="flex flex-wrap items-end gap-4">
+      <div className="flex flex-wrap items-end gap-2">
         <LanguagePicker
           label="Translate from"
           value={from}
-          onChange={setFrom}
+          onChange={(code) => applyLanguages({ from: code, to })}
           allowAuto
+          recent={recent}
         />
-        <LanguagePicker label="Translate to" value={to} onChange={setTo} />
+        <SwapButton
+          from={from}
+          to={to}
+          detectedFrom={settled?.detectedFrom}
+          result={settled?.text}
+          onSwap={({ from: nextFrom, to: nextTo, text }) => {
+            applyLanguages({ from: nextFrom, to: nextTo });
+            setInput(text);
+          }}
+        />
+        <LanguagePicker
+          label="Translate to"
+          value={to}
+          onChange={(code) => applyLanguages({ from, to: code })}
+          recent={recent}
+        />
       </div>
 
       <div className="grid gap-4 md:grid-cols-2">
@@ -94,17 +175,38 @@ export const Translator = () => {
           >
             Your text
           </label>
-          <Textarea
-            id="source-text"
-            value={input}
-            onChange={(event) => setInput(event.target.value)}
-            placeholder="Type something to translate"
-            className="min-h-40 resize-none"
-            // Per pane, from the pane's own language — never on the document,
-            // which would flip the whole page (ARCHITECTURE N7).
-            dir={from !== AUTO && isRtl(from) ? "rtl" : "ltr"}
-            {...debounced.handlers}
-          />
+          <div className="relative">
+            <Textarea
+              id="source-text"
+              ref={textarea}
+              value={input}
+              onChange={(event) => setInput(event.target.value)}
+              placeholder="Type something to translate"
+              className="min-h-40 resize-none pe-10"
+              // Per pane, from the pane's own language — never on the document,
+              // which would flip the whole page (ARCHITECTURE N7).
+              dir={textDirection(from)}
+              {...debounced.handlers}
+            />
+            {hasText ? (
+              <Button
+                variant="ghost"
+                size="icon"
+                aria-label="Clear text"
+                className="absolute end-1 top-1"
+                onClick={() => {
+                  setInput("");
+                  // This button disappears the moment the text is gone, so
+                  // without this the keyboard focus it was holding falls to
+                  // `<body>` and the next Tab starts from the top of the page.
+                  // Clearing is also almost always followed by typing again.
+                  textarea.current?.focus();
+                }}
+              >
+                <XIcon aria-hidden />
+              </Button>
+            ) : null}
+          </div>
         </div>
 
         <div className="flex flex-col gap-1.5">
@@ -121,8 +223,8 @@ export const Translator = () => {
           </div>
 
           <div
-            className="min-h-40 rounded-md border border-input bg-muted/40 p-3 text-sm"
-            dir={isRtl(to) ? "rtl" : "ltr"}
+            className="relative min-h-40 rounded-md border border-input bg-muted/40 p-3 text-sm"
+            dir={textDirection(to)}
             aria-busy={hasText && provisional}
           >
             {!hasText ? (
@@ -162,8 +264,27 @@ export const Translator = () => {
               </p>
             ) : null}
           </div>
+
+          <div className="flex items-center justify-between gap-2">
+            {/* Required beside every result, by Google's terms (Attribution). */}
+            <Attribution />
+            <Button
+              variant="ghost"
+              size="sm"
+              aria-label="Copy translation"
+              disabled={!settled?.text}
+              onClick={copy}
+            >
+              <CopyIcon aria-hidden />
+              Copy
+            </Button>
+          </div>
         </div>
       </div>
+
+      <p className="text-[11px] tracking-wide text-muted-foreground">
+        {TRANSLATION_DISCLAIMER}
+      </p>
     </div>
   );
 };

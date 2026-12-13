@@ -58,10 +58,34 @@ const BY_CODE = new Map(LANGUAGES.map((language) => [language.code, language]));
 
 export const isLanguageCode = (code: string): boolean => BY_CODE.has(code);
 
+/**
+ * Narrows "a language code the provider used" to "a language this app offers",
+ * which are **not the same set**.
+ *
+ * Google detects languages this app does not list, and reports some it does
+ * under codes it does not use — Hebrew comes back as the legacy `iw` rather
+ * than `he`. A detected code is therefore a label, safe to show, and not
+ * automatically something that can be sent back as a `target`: the endpoint
+ * rejects an unknown one, and anything that persisted it would store a
+ * preference that fails to load next visit.
+ */
+export const asSupportedLanguage = (
+  code: string | undefined,
+): string | undefined =>
+  code !== undefined && BY_CODE.has(code) ? code : undefined;
+
 export const languageName = (code: string): string =>
   BY_CODE.get(code)?.name ?? code;
 
-export const isRtl = (code: string): boolean => BY_CODE.get(code)?.rtl === true;
+const isRtl = (code: string): boolean => BY_CODE.get(code)?.rtl === true;
+
+/**
+ * The text direction of a pane showing this language. `auto` resolves to `ltr`,
+ * which is correct by construction rather than by accident: it is a mode, not a
+ * language, so it is not in the table and has no direction of its own.
+ */
+export const textDirection = (code: string): "ltr" | "rtl" =>
+  isRtl(code) ? "rtl" : "ltr";
 
 export const DEFAULT_SOURCE = AUTO;
 export const DEFAULT_TARGET = "es";

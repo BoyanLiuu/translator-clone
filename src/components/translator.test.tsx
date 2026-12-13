@@ -1,11 +1,14 @@
 import { QueryClientProvider } from "@tanstack/react-query";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { Translator } from "@/components/translator";
+import { Toaster } from "@/components/ui/sonner";
+import { TooltipProvider } from "@/components/ui/tooltip";
 import { MAX_CHARACTERS } from "@/lib/languages";
 import { createQueryClient } from "@/lib/query-client";
+import { DEFAULT_PREFS, loadPrefs } from "@/lib/prefs";
 
 /**
  * What the result pane is allowed to say.
@@ -25,9 +28,30 @@ const DEBOUNCE_WAIT = { timeout: 2000 };
 const renderTranslator = () =>
   render(
     <QueryClientProvider client={createQueryClient()}>
-      <Translator />
+      <TooltipProvider>
+        <Translator />
+        {/*
+          The toaster is part of what ships (`translator-app.tsx`), so it is
+          part of what is tested: a copy failure is only reported if something
+          renders the toast, and asserting that `toast.error` was *called*
+          would pass just as well with no toaster mounted anywhere.
+        */}
+        <Toaster />
+      </TooltipProvider>
     </QueryClientProvider>,
   );
+
+/**
+ * Picks a language through the real picker: open the popover, click the option.
+ * Since M2 there is no `<select>` to drive, and these tests go through the
+ * control a customer uses rather than around it.
+ */
+const pickLanguage = async (field: RegExp, language: RegExp) => {
+  const user = userEvent.setup();
+  await user.click(screen.getByRole("combobox", { name: field }));
+  await user.click(screen.getByRole("option", { name: language }));
+  return user;
+};
 
 const respondWith = (body: unknown, status = 200) =>
   vi.stubGlobal(
@@ -64,8 +88,13 @@ const holdNextRequest = () => {
   return () => answer;
 };
 
+beforeEach(() => {
+  window.localStorage.clear();
+});
+
 afterEach(() => {
   vi.unstubAllGlobals();
+  window.localStorage.clear();
 });
 
 describe("Translator", () => {
@@ -117,7 +146,7 @@ describe("Translator", () => {
     // held on screen while French loads. That is deliberate — the alternative
     // is a flicker to empty on every pause — but a kept answer beside a heading
     // that now says "French" is only honest while it is marked.
-    await user.selectOptions(screen.getByLabelText("Translate to"), "fr");
+    await pickLanguage(/Translate to/, /^French$/);
 
     expect(await screen.findByText("Translating…")).toBeInTheDocument();
     expect(screen.getByText("hola")).toBeInTheDocument();
@@ -155,7 +184,7 @@ describe("Translator", () => {
     await user.type(screen.getByLabelText("Your text"), "hello");
     await screen.findByText(/Detected: English/, {}, DEBOUNCE_WAIT);
 
-    await user.selectOptions(screen.getByLabelText("Translate from"), "de");
+    await pickLanguage(/Translate from/, /^German$/);
 
     // A detected language only answers "work it out from the text". Beside a
     // source explicitly set to German it describes a question nobody asked —
@@ -228,8 +257,7 @@ describe("Translator", () => {
     respondWith({ text: "[ar] hello" });
     renderTranslator();
 
-    const user = userEvent.setup();
-    await user.selectOptions(screen.getByLabelText("Translate to"), "ar");
+    const user = await pickLanguage(/Translate to/, /^Arabic$/);
     await user.type(screen.getByLabelText("Your text"), "hello");
 
     // Direction belongs to the pane, taken from that pane's own language. Set
@@ -238,5 +266,182 @@ describe("Translator", () => {
     const resultText = await screen.findByText("[ar] hello", {}, DEBOUNCE_WAIT);
     expect(resultText.closest("[dir]")).toHaveAttribute("dir", "rtl");
     expect(screen.getByLabelText("Your text")).toHaveAttribute("dir", "ltr");
+  });
+
+  it("remembers the language pair, and offers it on the next visit", async () => {
+    respondWith({ text: "[fr] hello" });
+    const first = renderTranslator();
+
+    await pickLanguage(/Translate to/, /^French$/);
+    expect(loadPrefs()).toMatchObject({
+      lastTo: "fr",
+      recentLanguages: ["fr"],
+    });
+
+    first.unmount();
+    renderTranslator();
+
+    // Read during the translator's *first* render, which is the only reason
+    // the whole component is browser-only: an async read would show the
+    // defaults and correct itself, and a server render would disagree with the
+    // browser and fail hydration (ARCHITECTURE §5).
+    expect(
+      screen.getByRole("combobox", { name: "Translate to French" }),
+    ).toBeInTheDocument();
+  });
+
+  it("starts from the defaults when the stored pair is unreadable", () => {
+    window.localStorage.setItem("prefs", "{{{ not json");
+    respondWith({ text: "ignored" });
+
+    // `loadPrefs` is called inside a render, so a throw here is a blank page
+    // rather than a wrong language.
+    renderTranslator();
+
+    expect(
+      screen.getByRole("combobox", { name: /Detect language/ }),
+    ).toBeInTheDocument();
+    expect(loadPrefs()).toEqual(DEFAULT_PREFS);
+  });
+
+  it("swaps the languages and moves the translation into the input", async () => {
+    respondWith({ text: "hola", detectedFrom: "en" });
+    renderTranslator();
+
+    const user = userEvent.setup();
+    await user.type(screen.getByLabelText("Your text"), "hello");
+    await screen.findByText("hola", {}, DEBOUNCE_WAIT);
+
+    await user.click(screen.getByRole("button", { name: "Swap languages" }));
+
+    // The detected language becomes the new target, because `auto` cannot be
+    // one — and the result becomes the new input, which is how a customer
+    // checks a translation by sending it back.
+    expect(screen.getByLabelText("Your text")).toHaveValue("hola");
+    expect(
+      screen.getByRole("combobox", { name: "Translate to English" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("combobox", { name: "Translate from Spanish" }),
+    ).toBeInTheDocument();
+  });
+
+  it("clears the input", async () => {
+    respondWith({ text: "[es] hello" });
+    renderTranslator();
+
+    const user = userEvent.setup();
+    await user.type(screen.getByLabelText("Your text"), "hello");
+    await screen.findByText("[es] hello", {}, DEBOUNCE_WAIT);
+
+    await user.click(screen.getByRole("button", { name: "Clear text" }));
+
+    expect(screen.getByLabelText("Your text")).toHaveValue("");
+    expect(
+      screen.getByText(/Translation will appear here/),
+    ).toBeInTheDocument();
+  });
+
+  it("reports a refused clipboard instead of claiming success", async () => {
+    respondWith({ text: "[es] hello" });
+    renderTranslator();
+
+    const user = userEvent.setup();
+    await user.type(screen.getByLabelText("Your text"), "hello");
+    await screen.findByText("[es] hello", {}, DEBOUNCE_WAIT);
+
+    // The Clipboard API is absent outside a secure context and can be refused
+    // inside one. A success toast for a copy that did not happen is worse than
+    // no toast: the customer pastes stale text somewhere else and blames that.
+    vi.stubGlobal("navigator", {
+      ...window.navigator,
+      clipboard: { writeText: vi.fn().mockRejectedValue(new Error("denied")) },
+    });
+    await user.click(screen.getByRole("button", { name: "Copy translation" }));
+
+    expect(await screen.findByText(/Could not copy/)).toBeInTheDocument();
+  });
+
+  it("will not copy a translation the pane is no longer showing", async () => {
+    respondWith({ text: "hola" });
+    renderTranslator();
+
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    const user = userEvent.setup();
+    const textarea = screen.getByLabelText("Your text");
+    await user.type(textarea, "hello");
+    await screen.findByText("hola", {}, DEBOUNCE_WAIT);
+
+    await user.clear(textarea);
+    vi.stubGlobal("navigator", {
+      ...window.navigator,
+      clipboard: { writeText },
+    });
+
+    // `keepPreviousData` leaves "hola" in `query.data` after the box is
+    // cleared. Copy read from there would put text on the clipboard that is
+    // nowhere on screen, and say "Translation copied" while doing it — the
+    // customer finds out when they paste it into something else.
+    expect(
+      screen.getByRole("button", { name: "Copy translation" }),
+    ).toBeDisabled();
+    expect(writeText).not.toHaveBeenCalled();
+  });
+
+  it("will not copy while the pane is reporting a failure", async () => {
+    respondWith({ text: "hola" });
+    renderTranslator();
+
+    const user = userEvent.setup();
+    await user.type(screen.getByLabelText("Your text"), "hello");
+    await screen.findByText("hola", {}, DEBOUNCE_WAIT);
+
+    fireEvent.change(screen.getByLabelText("Your text"), {
+      target: { value: "a".repeat(MAX_CHARACTERS + 1) },
+    });
+    await screen.findByText(/too long to translate at once/i);
+
+    // Same stale answer, reached a different way: the pane says the text is
+    // too long while Copy would hand over the previous translation.
+    expect(
+      screen.getByRole("button", { name: "Copy translation" }),
+    ).toBeDisabled();
+  });
+
+  it("returns focus to the textarea after clearing", async () => {
+    respondWith({ text: "hola" });
+    renderTranslator();
+
+    const user = userEvent.setup();
+    const textarea = screen.getByLabelText("Your text");
+    await user.type(textarea, "hello");
+
+    await user.click(screen.getByRole("button", { name: "Clear text" }));
+
+    // The Clear button unmounts itself on click, so without this the focus it
+    // was holding falls to `<body>` and the next Tab starts from the top of
+    // the page. Clearing is also almost always followed by typing again.
+    expect(textarea).toHaveFocus();
+  });
+
+  it("shows Google's attribution badge beside the result", () => {
+    respondWith({ text: "[es] hello" });
+    renderTranslator();
+
+    // A licence term, not a design choice: Google's attribution requirements
+    // say the graphic appears next to any translation result and links to
+    // translate.google.com. It is asserted here so that the first real
+    // translation (M5) cannot be served without it.
+    const badge = screen.getByAltText("Powered by Google Translate");
+    expect(badge).toHaveAttribute("src", "/google-translate-attribution.svg");
+    expect(badge.closest("a")).toHaveAttribute(
+      "href",
+      "https://translate.google.com",
+    );
+    expect(
+      screen.getByText(
+        /THIS SERVICE MAY CONTAIN TRANSLATIONS POWERED BY GOOGLE/,
+      ),
+    ).toBeInTheDocument();
   });
 });

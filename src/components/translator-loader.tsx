@@ -5,7 +5,7 @@ import dynamic from "next/dynamic";
 import { Skeleton } from "@/components/ui/skeleton";
 
 /**
- * Loads the translator in the browser only.
+ * Loads the translator, and the query client behind it, in the browser only.
  *
  * **Why this file exists at all.** The translator reads the last-used language
  * pair from `localStorage` on its first render (M2). A client component is
@@ -19,12 +19,22 @@ import { Skeleton } from "@/components/ui/skeleton";
  * `next/dynamic` call itself. This is the smallest possible client boundary
  * around it: the page's heading stays server-rendered.
  *
+ * **Why it imports `translator-app` rather than `translator` plus the query
+ * provider.** `ssr: false` removes the server render of the module it imports
+ * — and of nothing else. Anything this file imports statically is still in the
+ * chunks the prerendered page references, so mounting the query provider here
+ * put `localStorage` code above the boundary while this comment claimed the
+ * opposite. Everything below the boundary now lives behind one import.
+ *
  * It lands in M0, before anything reads browser storage, because a hydration
  * mismatch introduced in M2 would present as a rendering bug rather than as the
  * storage decision that caused it.
  */
-const Translator = dynamic(
-  () => import("@/components/translator").then((module) => module.Translator),
+const TranslatorApp = dynamic(
+  () =>
+    import("@/components/translator-app").then(
+      (module) => module.TranslatorApp,
+    ),
   {
     ssr: false,
     loading: () => (
@@ -42,4 +52,4 @@ const Translator = dynamic(
   },
 );
 
-export const TranslatorLoader = () => <Translator />;
+export const TranslatorLoader = () => <TranslatorApp />;

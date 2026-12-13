@@ -3,12 +3,13 @@
 import { useState } from "react";
 
 import { LanguagePicker } from "@/components/language-picker";
-import { Button } from "@/components/ui/button";
+import { Badge } from "@/components/ui/badge";
 import { Textarea } from "@/components/ui/textarea";
 import {
   AUTO,
   DEFAULT_SOURCE,
   DEFAULT_TARGET,
+  MAX_CHARACTERS,
   isRtl,
   languageName,
 } from "@/lib/languages";
@@ -16,45 +17,22 @@ import {
   type FailureCode,
   failureMessage,
 } from "@/lib/translate/failure-message";
-import {
-  TranslateRequestFailed,
-  postTranslate,
-} from "@/lib/translate/post-translate";
+import { TranslateRequestFailed } from "@/lib/translate/post-translate";
+import { useDebouncedValue } from "@/lib/use-debounced-value";
+import { useTranslation } from "@/lib/use-translation";
 
 /**
- * The two panes, the two pickers and, for M0 only, a Translate button.
+ * The two panes and the language bar. Translation happens as you type: there is
+ * no Translate button, and M0's one is gone.
  *
- * **M1 deletes the button.** This component's job in M0 is to prove the whole
- * path end to end — browser to Route Handler to provider and back — with the
- * simplest possible trigger, so that M1 can change *when* a request is sent
- * without also being the first thing to send one. Nothing here manages
- * cancellation, caching or retries; that is M1's work and TanStack Query's
- * (ARCHITECTURE §6.1), which is why the fetch is a bare call and not a
- * hand-rolled version of what the library will own.
+ * The component holds no results and no request state. `useDebouncedValue`
+ * decides *when* to ask and `useTranslation` owns the answer, which leaves this
+ * file with one job that is genuinely its own: **deciding what the pane is
+ * allowed to say about an answer that may no longer match the question.**
  */
 
-/**
- * What was asked for, as one comparable value.
- *
- * It is the same tuple that becomes TanStack Query's key in M1 — `['translate',
- * text, from, to]` — and it is here for the same reason: **a result is only
- * shown while it still belongs to what is on screen.** Without it the pane
- * heading changes with the target language while the body keeps the previous
- * language's translation, which is a confidently wrong answer rather than a
- * missing one.
- *
- * `\u0000` cannot appear in a language code or in text a textarea produces, so
- * no two different requests can collide on one key.
- */
-const requestKey = (text: string, from: string, to: string) =>
-  `${text}\u0000${from}\u0000${to}`;
-
-type Settled = {
-  /** The request this answer belongs to. */
-  key: string;
-  result?: { text: string; detectedFrom?: string };
-  failure?: FailureCode;
-};
+/** ARCHITECTURE N2: 400 ms plus the request, inside one second of the pause. */
+const DEBOUNCE_MS = 400;
 
 export const Translator = () => {
   const [input, setInput] = useState("");
@@ -62,33 +40,39 @@ export const Translator = () => {
   // component's first render, which is the whole reason it is browser-only.
   const [from, setFrom] = useState<string>(DEFAULT_SOURCE);
   const [to, setTo] = useState<string>(DEFAULT_TARGET);
-  const [settled, setSettled] = useState<Settled | null>(null);
-  const [pending, setPending] = useState(false);
 
-  const currentKey = requestKey(input, from, to);
-  // Derived during render rather than cleared by an effect: editing the text or
-  // changing a language makes the old answer stale in the same tick, with no
-  // frame in between where the screen contradicts itself.
-  const shown = settled?.key === currentKey ? settled : null;
+  const debounced = useDebouncedValue(input, DEBOUNCE_MS);
+  const query = useTranslation({ text: debounced.value, from, to });
 
-  const onTranslate = async () => {
-    const key = currentKey;
-    setPending(true);
-    try {
-      setSettled({
-        key,
-        result: await postTranslate({ text: input, from, to }),
-      });
-    } catch (failure) {
-      setSettled({
-        key,
-        failure:
-          failure instanceof TranslateRequestFailed ? failure.code : "service",
-      });
-    } finally {
-      setPending(false);
-    }
-  };
+  const hasText = input.trim().length > 0;
+  /**
+   * Over the cap, nothing is asked for at all (`useTranslation` refuses), so
+   * the pane has to say why itself — otherwise it sits on the last translation
+   * marked "Translating…" and never resolves. M4 adds the character counter
+   * that makes this visible before the customer reaches it.
+   */
+  const overCap = input.trim().length > MAX_CHARACTERS;
+
+  const failure: FailureCode | null = overCap
+    ? "too-long"
+    : query.error
+      ? query.error instanceof TranslateRequestFailed
+        ? query.error.code
+        : "service"
+      : null;
+
+  /**
+   * The answer on screen is not the answer to what is on screen. Either the
+   * debounce has not caught up with the typing, or TanStack Query is holding
+   * the previous key's data while the current key loads. Both are deliberate —
+   * the pane keeps the last translation instead of flickering to empty — and
+   * **both are only honest while this is shown.**
+   */
+  const provisional =
+    !failure &&
+    (query.isPlaceholderData ||
+      query.isFetching ||
+      debounced.value.trim() !== input.trim());
 
   return (
     <div className="flex flex-col gap-4">
@@ -119,40 +103,66 @@ export const Translator = () => {
             // Per pane, from the pane's own language — never on the document,
             // which would flip the whole page (ARCHITECTURE N7).
             dir={from !== AUTO && isRtl(from) ? "rtl" : "ltr"}
+            {...debounced.handlers}
           />
         </div>
 
         <div className="flex flex-col gap-1.5">
-          <p className="text-xs font-medium text-muted-foreground">
-            {languageName(to)}
-          </p>
+          <div className="flex min-h-5 items-center gap-2">
+            <p className="text-xs font-medium text-muted-foreground">
+              {languageName(to)}
+            </p>
+            {hasText && debounced.composing ? (
+              <Badge variant="outline">Waiting for the word to finish</Badge>
+            ) : null}
+            {hasText && !debounced.composing && provisional ? (
+              <Badge variant="secondary">Translating…</Badge>
+            ) : null}
+          </div>
+
           <div
             className="min-h-40 rounded-md border border-input bg-muted/40 p-3 text-sm"
             dir={isRtl(to) ? "rtl" : "ltr"}
+            aria-busy={hasText && provisional}
           >
-            {shown?.failure ? (
-              <p className="text-destructive">
-                {failureMessage(shown.failure)}
+            {!hasText ? (
+              // An empty box is not an error and not a stale translation. Said
+              // before the other branches, because `keepPreviousData` would
+              // otherwise leave the last result on screen next to an empty
+              // input (ARCHITECTURE §6.5).
+              <p className="text-muted-foreground">
+                Translation will appear here.
               </p>
+            ) : failure ? (
+              <p className="text-destructive">{failureMessage(failure)}</p>
             ) : (
-              <p className="whitespace-pre-wrap">{shown?.result?.text ?? ""}</p>
+              <p
+                className={`whitespace-pre-wrap ${provisional ? "opacity-50" : ""}`}
+              >
+                {query.data?.text ?? ""}
+              </p>
             )}
-            {shown?.result?.detectedFrom ? (
-              <p className="mt-2 text-xs text-muted-foreground">
-                Detected: {languageName(shown.result.detectedFrom)}
+            {/*
+              Two guards, each for its own stale state. `from === AUTO` because
+              a detected language is only an answer to "work it out from the
+              text" — with the source explicitly set, `keepPreviousData` would
+              otherwise keep naming the language detected for the *previous*
+              key, which describes a question nobody asked. And `provisional`
+              dims it with the text above it, because a line left at full
+              strength beside dimmed text reads as the one part still current.
+            */}
+            {hasText &&
+            !failure &&
+            from === AUTO &&
+            query.data?.detectedFrom ? (
+              <p
+                className={`mt-2 text-xs text-muted-foreground ${provisional ? "opacity-50" : ""}`}
+              >
+                Detected: {languageName(query.data.detectedFrom)}
               </p>
             ) : null}
           </div>
         </div>
-      </div>
-
-      <div>
-        <Button
-          onClick={onTranslate}
-          disabled={pending || input.trim().length === 0}
-        >
-          {pending ? "Translating…" : "Translate"}
-        </Button>
       </div>
     </div>
   );

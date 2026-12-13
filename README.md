@@ -11,11 +11,12 @@ the page decides to send a request, what happens to the requests it no longer
 needs, how the same text is never paid for twice, and how the server behaves
 when the provider is slow or failing.
 
-> **Status: M0 of M0–M6.** The whole path works end to end — browser, Route
-> Handler, provider, back — but against a **mock provider** that answers
-> `[es] hello`, behind a Translate button. Translation as you type, the language
-> bar, history, the error states and the real provider are M1 onward. Nothing is
-> deployed yet.
+> **Status: M1 of M0–M6.** Translation happens as you type — one request per
+> pause, superseded requests cancelled, repeated text answered from a cache that
+> survives a reload, and nothing sent mid-word while an IME composition is open.
+> The provider is still the **mock**, which answers `[es] hello`. The language
+> bar, history, the full set of error states and the real provider are M2
+> onward. Nothing is deployed yet.
 
 ## Running it
 
@@ -42,15 +43,18 @@ misconfigured deploy can never quietly serve invented translations.
 
 ## Layout
 
-| Path                                   | What lives there                                                                                                          |
-| -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
-| `src/app/api/translate/route.ts`       | The only endpoint. Parses the body, enforces the 500-character cap, normalizes every failure into one of five error codes |
-| `src/lib/translate/contract.ts`        | The wire contract, shared by the endpoint and the client — final since M0                                                 |
-| `src/lib/translate/service.ts`         | Picks the provider from the environment and fails closed                                                                  |
-| `src/lib/translate/mock.ts`            | The provider every screen and every test is built against, so none of them spends quota                                   |
-| `src/lib/languages.ts`                 | The supported languages, as a static module rather than a request                                                         |
-| `src/components/translator-loader.tsx` | The browser-only boundary. Everything that reads browser storage sits below it                                            |
-| `src/components/ui/`                   | shadcn/ui as installed, not restyled                                                                                      |
+| Path                                   | What lives there                                                                                                                                 |
+| -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `src/app/api/translate/route.ts`       | The only endpoint. Parses the body, enforces the 500-character cap, normalizes every failure into one of five error codes                        |
+| `src/lib/translate/contract.ts`        | The wire contract, shared by the endpoint and the client — final since M0                                                                        |
+| `src/lib/translate/service.ts`         | Picks the provider from the environment and fails closed                                                                                         |
+| `src/lib/translate/mock.ts`            | The provider every screen and every test is built against, so none of them spends quota                                                          |
+| `src/lib/use-debounced-value.ts`       | When to ask: 400 ms after the last keystroke, at once on blur or Enter, and never mid-word during an IME composition                             |
+| `src/lib/use-translation.ts`           | The answer. TanStack Query owns the cache, the cancelling of superseded requests, and the rule that an older response never replaces a newer one |
+| `src/lib/query-client.ts`              | That cache's settings and its `localStorage` persister, including the parse of everything read back out of storage                               |
+| `src/lib/languages.ts`                 | The supported languages, as a static module rather than a request                                                                                |
+| `src/components/translator-loader.tsx` | The browser-only boundary. Everything that reads browser storage sits below it, behind one dynamic import                                        |
+| `src/components/ui/`                   | shadcn/ui as installed, not restyled                                                                                                             |
 
 The architecture document, the build plan and the UX renders are kept outside
 this repository and are not published, so they are described here rather than

@@ -43,6 +43,18 @@ export const translateResponseSchema = z.object({
   detectedFrom: z.string().optional(),
 });
 
+/**
+ * **Bump this whenever `translateResponseSchema` changes.**
+ *
+ * It is the persisted query cache's `buster`: responses saved under an older
+ * version are discarded rather than migrated, because a cache is disposable
+ * and the cost of being wrong about its shape is one re-fetch. History and
+ * saved translations are the opposite — they are upgraded, never discarded
+ * (ARCHITECTURE §6.4). Forgetting to bump it means new code reading old
+ * responses out of `localStorage` and trusting them.
+ */
+export const RESPONSE_SCHEMA_VERSION = 1;
+
 export type TranslateResponse = z.infer<typeof translateResponseSchema>;
 
 /**

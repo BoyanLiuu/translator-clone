@@ -5,30 +5,9 @@ import dynamic from "next/dynamic";
 import { Skeleton } from "@/components/ui/skeleton";
 
 /**
- * Loads the translator, and the query client behind it, in the browser only.
- *
- * **Why this file exists at all.** The translator reads the last-used language
- * pair from `localStorage` on its first render (M2). A client component is
- * still rendered on the server first, where there is no `localStorage`, so
- * reading it during that render either flashes the default languages or fails
- * hydration. `ssr: false` removes the server render, and the translator's first
- * render already has the saved pair (ARCHITECTURE §5).
- *
- * **Why it is a separate component.** In the App Router, `ssr: false` is only
- * allowed inside a client component, so the server page cannot hold the
- * `next/dynamic` call itself. This is the smallest possible client boundary
- * around it: the page's heading stays server-rendered.
- *
- * **Why it imports `translator-app` rather than `translator` plus the query
- * provider.** `ssr: false` removes the server render of the module it imports
- * — and of nothing else. Anything this file imports statically is still in the
- * chunks the prerendered page references, so mounting the query provider here
- * put `localStorage` code above the boundary while this comment claimed the
- * opposite. Everything below the boundary now lives behind one import.
- *
- * It lands in M0, before anything reads browser storage, because a hydration
- * mismatch introduced in M2 would present as a rendering bug rather than as the
- * storage decision that caused it.
+ * Loads the translator in the browser only, because it reads `localStorage` on
+ * its first render. `ssr: false` works on the module it imports and nothing
+ * else, so everything below the boundary sits behind that one import.
  */
 const TranslatorApp = dynamic(
   () =>
@@ -37,16 +16,29 @@ const TranslatorApp = dynamic(
     ),
   {
     ssr: false,
+    // A stub per row, at the same spacing and responsive heights, so the
+    // reserved height matches the translator's within a few pixels. Measured:
+    // 434 against 425 at 375 px.
     loading: () => (
-      <div className="flex flex-col gap-4" aria-hidden>
-        <div className="flex gap-4">
-          <Skeleton className="h-9 w-40" />
-          <Skeleton className="h-9 w-40" />
+      <div className="flex flex-col gap-3 md:gap-4" aria-hidden>
+        <div className="grid grid-cols-[1fr_auto_1fr] gap-2 md:flex md:gap-2">
+          <Skeleton className="h-14 w-full md:w-48" />
+          <Skeleton className="h-9 w-9 self-end" />
+          <Skeleton className="h-14 w-full md:w-48" />
         </div>
-        <div className="grid gap-4 md:grid-cols-2">
-          <Skeleton className="h-40" />
-          <Skeleton className="h-40" />
+        <div className="grid gap-3 md:grid-cols-2 md:gap-4">
+          <div className="flex flex-col gap-1.5">
+            <Skeleton className="h-4 w-24" />
+            <Skeleton className="h-24 md:h-40" />
+          </div>
+          <div className="flex flex-col gap-1.5">
+            <Skeleton className="h-5 w-16" />
+            <Skeleton className="h-24 md:h-40" />
+            <Skeleton className="h-9" />
+          </div>
         </div>
+        <Skeleton className="h-8 w-44" />
+        <Skeleton className="h-4 w-full" />
       </div>
     ),
   },

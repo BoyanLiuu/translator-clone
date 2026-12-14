@@ -20,19 +20,9 @@ import {
 import { AUTO, LANGUAGES, languageName } from "@/lib/languages";
 
 /**
- * Choosing one of the two languages, from a searchable list with the
- * customer's recent languages first.
- *
- * **Searchable because the list is long and alphabetical.** Twenty-six
- * languages do not fit on a phone, and a customer who wants Ukrainian should
- * not scroll past Thai and Turkish to reach it. **Recent first because the same
- * two or three languages account for almost every use** — the list is sorted
- * for a stranger, and the top of it is sorted for this person.
- *
- * The accessible name is the label *and* the current value ("Translate to,
- * Spanish"), not one or the other. A button labelled only "Translate to" hides
- * which language is selected; one labelled only "Spanish" hides which of the
- * two pickers it is.
+ * One of the two languages, searchable, recent first — the list is alphabetical
+ * for a stranger and the top of it is for this person. The accessible name is
+ * the label *and* the value; either alone hides something the other needs.
  */
 type LanguagePickerProps = {
   /** Shown above the control, never only as a placeholder. */
@@ -69,15 +59,13 @@ export const LanguagePicker = ({
 
   const renderItem = (code: string) => (
     <CommandItem
-      // Keyed and valued by name, not code, so typing "span" finds Spanish.
-      // `cmdk` filters on the item's `value`, and a customer searching for a
-      // language does not know it is `es`.
+      // Valued by name, not code: `cmdk` filters on `value`, and nobody
+      // searching for Spanish knows it is `es`.
       key={code}
       value={code === AUTO ? AUTO_LABEL : languageName(code)}
       onSelect={() => select(code)}
-      // `ui/command.tsx` already renders a check per item and keys it on this
-      // attribute. Adding our own would show two check slots, one of them
-      // permanently invisible and permanently taking up space.
+      // `ui/command.tsx` renders its own check and keys it on this. A second
+      // one would sit there permanently invisible, taking up space.
       data-checked={value === code}
     >
       {code === AUTO ? AUTO_LABEL : languageName(code)}
@@ -85,7 +73,10 @@ export const LanguagePicker = ({
   );
 
   return (
-    <div className="flex flex-col gap-1.5">
+    // `min-w-0`: the phone layout's `1fr` track is `minmax(auto, 1fr)`, so the
+    // trigger's `whitespace-nowrap` would set its floor to the longest language
+    // name — two of those overflow 375 px. Measured at 408 px without it.
+    <div className="flex min-w-0 flex-col gap-1.5">
       <span id={labelId} className="text-xs font-medium text-muted-foreground">
         {label}
       </span>
@@ -96,15 +87,18 @@ export const LanguagePicker = ({
             role="combobox"
             aria-expanded={open}
             aria-labelledby={`${labelId} ${valueId}`}
-            className="w-48 justify-between font-normal"
+            className="w-full justify-between font-normal md:w-48"
           >
-            <span id={valueId}>
+            <span id={valueId} className="truncate">
               {value === AUTO ? AUTO_LABEL : languageName(value)}
             </span>
             <ChevronsUpDownIcon className="opacity-50" aria-hidden />
           </Button>
         </PopoverTrigger>
-        <PopoverContent className="w-48 p-0" align="start">
+        <PopoverContent
+          className="w-[min(18rem,calc(100vw-2rem))] p-0"
+          align="start"
+        >
           <Command>
             <CommandInput placeholder={`Search ${label.toLowerCase()}…`} />
             <CommandList>
@@ -118,12 +112,9 @@ export const LanguagePicker = ({
                 </CommandGroup>
               ) : null}
               {/*
-                A recent language is listed once, here or above, never in both
-                groups. `cmdk` identifies an item by its `value`, so the same
-                language in two groups is two items claiming one identity —
-                search highlights both and selection becomes ambiguous. The
-                customer loses nothing: a recent language is at the top of the
-                list and still reachable by typing its name.
+                Listed once, here or above. `cmdk` identifies an item by its
+                `value`, so the same language twice is two items claiming one
+                identity — search highlights both and selecting is ambiguous.
               */}
               <CommandGroup
                 heading={
